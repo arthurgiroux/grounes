@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // hide console window on Windows in release
 use egui_memory_editor::MemoryEditor;
+use grounes::controller::ButtonFlags;
 use grounes::cpu::{StatusRegister, StepResult};
 use grounes::emulator::Emulator;
 
@@ -7,7 +8,13 @@ use eframe::egui::{self, Color32, Layout};
 use grounes::memory::MemoryBus;
 
 fn main() -> eframe::Result {
-    let native_options = eframe::NativeOptions::default();
+    let native_options = eframe::NativeOptions {
+        // This fixes a crash on Mac Tahoe when closing the app
+        // A fix has been merged in winit 0.31 but egui is not using this version yet.
+        // Once egui upgrades to this version we can revert this change.
+        run_and_return: false,
+        ..Default::default()
+    };
     eframe::run_native(
         "Grounes",
         native_options,
@@ -98,14 +105,16 @@ fn flag_char(p: StatusRegister, flag: StatusRegister) -> &'static str {
 }
 
 impl eframe::App for GrounesApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
         if self.rom_loaded && !self.step_by_step {
             self.emulator.step_frame();
             ctx.request_repaint();
         }
 
         // Top toolbar
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+        egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("ROM:");
                 ui.text_edit_singleline(&mut self.rom_path);
@@ -134,10 +143,10 @@ impl eframe::App for GrounesApp {
 
         // Right debug panel
         if self.show_debug_panel {
-            egui::SidePanel::right("debug_panel")
+            egui::Panel::right("debug_panel")
                 .resizable(true)
-                .min_width(300.0)
-                .show(ctx, |ui| {
+                .min_size(300.0)
+                .show(ui, |ui| {
                     if !self.rom_loaded {
                         ui.label("Load a ROM to see debug info.");
                         return;
@@ -250,7 +259,7 @@ impl eframe::App for GrounesApp {
         }
 
         // Central output area
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
             ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
 
@@ -283,6 +292,30 @@ impl eframe::App for GrounesApp {
                     ui.colored_label(Color32::DARK_GRAY, "Screen output");
                 });
             }
+        });
+
+        ctx.input(|i| {
+            let mut buttons = ButtonFlags::empty();
+
+            let mappings = [
+                (egui::Key::ArrowUp, ButtonFlags::Up),
+                (egui::Key::ArrowDown, ButtonFlags::Down),
+                (egui::Key::ArrowLeft, ButtonFlags::Left),
+                (egui::Key::ArrowRight, ButtonFlags::Right),
+                (egui::Key::A, ButtonFlags::A),
+                (egui::Key::B, ButtonFlags::B),
+                (egui::Key::Space, ButtonFlags::Select),
+                (egui::Key::Enter, ButtonFlags::Start),
+            ];
+
+            for (key, flag) in mappings {
+                if i.key_down(key) {
+                    println!("{} pressed", key.name());
+                    buttons |= flag;
+                }
+            }
+
+            self.emulator.controller1.update_button_state(buttons);
         });
     }
 }

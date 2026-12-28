@@ -72,6 +72,9 @@ pub struct CPU {
 
     /// The total number of cycles since the CPU was started
     cycle_count: u64,
+
+    /// True if a non-maskable interrupt should be handled
+    pending_non_maskable_interrupt: bool,
 }
 
 impl fmt::Display for CPU {
@@ -128,6 +131,21 @@ pub struct StackPointer {
     pub value: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterruptType {
+    NMI,
+    IRQ,
+}
+
+impl InterruptType {
+    pub const fn vector_address(&self) -> u16 {
+        match self {
+            InterruptType::NMI => 0xFFFA,
+            InterruptType::IRQ => 0xFFFE,
+        }
+    }
+}
+
 /// An "Empty Descending" stack pointer.
 /// The stack pointer points to the last valid data item pushed onto the stack.
 impl StackPointer {
@@ -176,7 +194,14 @@ impl CPU {
             // These cycles are used to push the return address and processor status to the stack,
             // then load the reset vector from 0xFFFC/0xFFFD into the PC.
             cycle_count: 7,
+            pending_non_maskable_interrupt: false,
         }
+    }
+
+    /// Called by the emulator when the PPU asserts the NMI line.
+    /// The interrupt is serviced at the start of the next `step()`.
+    pub fn request_nmi(&mut self) {
+        self.pending_non_maskable_interrupt = true;
     }
 
     pub fn power_up<T: MemoryBus>(&mut self, memory: &mut T) {
@@ -187,6 +212,18 @@ impl CPU {
     /// Step the CPU: fetch the next instruction and execute it
     /// returns the number of cycles it took
     pub fn step<T: MemoryBus>(&mut self, memory: &mut T) -> StepResult {
+        // An NMI sequence takes 7 cycles and is its own "instruction": return so the
+        // emulator can clock the PPU for those cycles before the handler runs.
+        if self.pending_non_maskable_interrupt {
+            self.handle_interrupt(memory, self.pc, InterruptType::NMI, false);
+            self.pending_non_maskable_interrupt = false;
+            self.cycle_count += 7;
+            return StepResult {
+                opcode: None,
+                cycles: 7,
+            };
+        }
+
         // When changing the "disable interrupt" flag through some instruction,
         // The change is delayed to the next instruction.
         if let Some(value) = self.pending_interrupt_flag_change {
@@ -873,21 +910,35 @@ impl CPU {
     }
 
     fn instr_break<T: MemoryBus>(&mut self, memory: &mut T) -> Option<u8> {
-        let pc_value = self.pc.wrapping_add(1);
-        // When we get an IRQ we push the current PC and processor flags to the stack.
-        let [low, high] = pc_value.to_le_bytes();
+        self.handle_interrupt(memory, self.pc.wrapping_add(1), InterruptType::IRQ, true);
+
+        None
+    }
+
+    fn handle_interrupt<T: MemoryBus>(
+        &mut self,
+        memory: &mut T,
+        pc: u16,
+        interrupt_type: InterruptType,
+        break_flag_value: bool,
+    ) {
+        // When we get an interrupt we push the current PC and processor flags to the stack.
+        let [low, high] = pc.to_le_bytes();
         self.sp.push_byte(memory, high);
         self.sp.push_byte(memory, low);
 
-        // The break flag must be set on the flags that are pushed to the stack, not the flags in the CPU
+        // The break flag must be set or unset on the flags that are pushed to the stack, not the flags in the CPU
         let mut current_flag = self.p.clone();
-        current_flag.set(StatusRegister::Break, true);
+        current_flag.set(StatusRegister::Break, break_flag_value);
         self.sp.push_byte(memory, current_flag.bits());
 
-        self.pc = u16::from_le_bytes([memory.read_byte(0xFFFE), memory.read_byte(0xFFFF)]);
-        self.p.set(StatusRegister::InterruptDisabled, true);
+        let handler_base_addr = interrupt_type.vector_address();
 
-        None
+        self.pc = u16::from_le_bytes([
+            memory.read_byte(handler_base_addr),
+            memory.read_byte(handler_base_addr + 1),
+        ]);
+        self.p.set(StatusRegister::InterruptDisabled, true);
     }
 
     fn instr_return_from_interrupt<T: MemoryBus>(&mut self, memory: &mut T) -> Option<u8> {

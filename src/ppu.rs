@@ -359,7 +359,7 @@ impl PPU {
                 // Clear the secondary OAM
                 if self.current_state_cycles >= 1 && self.current_state_cycles <= 64 {
                     // On odd cycle in theory we should read from OAM and get 0xFF
-                    // On even cycle the write the value to the secondary OAM
+                    // On even cycle we write the value to the secondary OAM
                     if self.current_state_cycles % 2 == 0 {
                         self.secondary_oam[(self.current_state_cycles as usize - 1) / 2] = 0xFF;
                     }
@@ -441,6 +441,13 @@ impl PPU {
     pub fn is_new_frame_ready(&self) -> bool {
         return self.get_state() == ScanlineRendererState::PostRender
             && self.current_state_cycles == 0;
+    }
+
+    /// Level of the NMI line: asserted while the VBlank flag is set AND NMI is
+    /// enabled in PPUCTRL. The CPU triggers on the rising edge of this signal,
+    /// so writing $2000 to enable NMI mid-vblank also fires an NMI.
+    pub fn nmi_signal(&self) -> bool {
+        self.status.contains(PPUStatus::VBlank) && self.ppu_control.is_vblank_nmi_enabled()
     }
 }
 
